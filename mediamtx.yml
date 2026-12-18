@@ -1,0 +1,38 @@
+# MediaMTX settings for mac-cam.
+# Everything listens on this Mac only (127.0.0.1). The outside world reaches
+# the HLS port through the Cloudflare tunnel, behind a login.
+
+logLevel: info
+logDestinations: [stdout]
+
+api: false
+metrics: false
+pprof: false
+playback: false
+rtmp: false
+srt: false
+webrtc: false
+moq: false
+
+# RTSP is only the hand-off from ffmpeg to MediaMTX.
+rtsp: true
+rtspAddress: 127.0.0.1:8554
+rtspTransports: [tcp]
+
+# HLS is what the phone's browser plays.
+hls: true
+hlsAddress: 127.0.0.1:8888
+hlsVariant: lowLatency
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsAlwaysRemux: false
+hlsMuxerCloseAfter: 20s
+
+paths:
+  cam:
+    # Camera runs only while someone is watching.
+    runOnDemand: ./bin/capture.sh
+    runOnDemandRestart: true
+    runOnDemandStartTimeout: 20s
+    runOnDemandCloseAfter: 10s
