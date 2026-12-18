@@ -5,3 +5,4 @@ cloudflared/config.yml
 .DS_Store
 auto.crt
 auto.key
+run/

@@ -3,33 +3,40 @@
 Turn a Mac that is always on into a camera you can open from your phone's
 browser. No app on the phone.
 
-- The camera runs only while someone is watching, so the camera light is off
-  the rest of the time.
-- Nothing is opened on your router. The Mac makes an outbound Cloudflare
-  Tunnel, and Cloudflare Access puts a login in front of the page.
-- Video is HLS, which iPhone Safari and Android Chrome play natively. Expect
-  a delay of a few seconds.
+- **On demand:** the camera runs only while someone is watching. It turns
+  off about a minute after the last viewer leaves.
+- **Visible:** while the camera is on, every screen of the Mac shows a red
+  frame and a "CAMERA LIVE" banner above all other apps, with the number of
+  people watching.
+- **Password:** every viewer signs in with a user name and password.
+- **Plays anywhere:** video is HLS, which iPhone Safari and Android Chrome
+  play natively. Expect a delay of a few seconds. Audio is off.
 
 ```
-camera -> ffmpeg -> MediaMTX (127.0.0.1:8888) -> cloudflared -> https://cam.example.com/cam/
-          (on demand)                              (login by Cloudflare Access)
+camera -> ffmpeg -> MediaMTX :8888 -> same Wi-Fi:  http://<mac>.local:8888/cam/
+          (on demand)   |
+                        +-> tunnel -> your server or Cloudflare -> https://<host>/cam/
 ```
 
 ## Install
 
 ```bash
-brew install mediamtx ffmpeg cloudflared
+brew install mediamtx ffmpeg
 ```
 
 ```bash
 bin/install.sh
 ```
 
-Open <http://127.0.0.1:8888/cam/> on the Mac. The first time, macOS may ask
-for camera access: click Allow.
+This starts two login services: MediaMTX and the screen overlay. It prints
+the address for the same Wi-Fi. The user name and password are created once
+and kept in `config.env`, which is not in git.
 
-To pick another camera or size, copy `config.env.example` to `config.env`
-and edit it. List camera names with:
+The first time the camera opens, macOS may ask for camera access: click
+Allow.
+
+To pick another camera or size, see `config.env.example`. List camera names
+with:
 
 ```bash
 ffmpeg -f avfoundation -list_devices true -i ""
@@ -37,28 +44,52 @@ ffmpeg -f avfoundation -list_devices true -i ""
 
 ## Outside access
 
-You need a domain managed in Cloudflare (the free plan is enough).
+Pick one. In both, the password is still checked by MediaMTX on the Mac.
 
-1. In the Cloudflare dashboard, open Zero Trust > Access > Applications and
-   add a self-hosted application for the hostname you will use, for example
-   `cam.example.com`. Add one policy: Allow, Emails, your own address.
-   Do this first, so the page is never public.
-2. Run:
+### A. A server you own (SSH reverse tunnel)
+
+You need a server with a public HTTPS address and key-based SSH login from
+the Mac.
+
+1. On the Mac:
 
    ```bash
-   bin/tunnel-setup.sh cam.example.com
+   bin/ssh-tunnel-setup.sh my-server
    ```
 
-   It signs in to Cloudflare in the browser, creates the tunnel, points the
-   hostname at it and keeps it running.
-3. On the phone, open `https://cam.example.com/cam/`, sign in once, then use
-   "Add to Home Screen".
+   `my-server` is a Host from `~/.ssh/config`. The Mac keeps an SSH
+   connection open and the camera page appears on the server at
+   `127.0.0.1:18888`, reachable only from the server itself.
+2. On the server, forward `/cam/*` to that port. With Caddy:
+
+   ```
+   cam.example.com {
+       handle /cam/* {
+           reverse_proxy 127.0.0.1:18888
+       }
+   }
+   ```
+3. Open `https://cam.example.com/cam/` on the phone.
+
+### B. Cloudflare Tunnel
+
+You need a domain managed in Cloudflare.
+
+```bash
+brew install cloudflared
+```
+
+```bash
+bin/tunnel-setup.sh cam.example.com
+```
+
+For a second lock, add a Cloudflare Access application for the hostname
+(Zero Trust > Access > Applications) that allows only your email.
 
 ## Keeping it up
 
-- Both services are LaunchAgents: they start when the user logs in and
-  restart if they crash. After a reboot someone has to log in once (or turn
-  on automatic login, which needs FileVault off).
+- The services are LaunchAgents: they start when the user logs in and
+  restart if they stop. After a reboot someone has to log in once.
 - The Mac must not sleep: System Settings > Battery > Options > "Prevent
   automatic sleeping on power adapter when the display is off".
 - A MacBook with the lid closed sleeps unless it has power and an external
@@ -69,17 +100,21 @@ You need a domain managed in Cloudflare (the free plan is enough).
 
 | File | What it does |
 | --- | --- |
-| `mediamtx.yml` | MediaMTX settings: local only, HLS, camera on demand |
+| `mediamtx.yml` | MediaMTX settings, without the password |
 | `bin/capture.sh` | ffmpeg command that reads the camera |
-| `bin/install.sh` | starts MediaMTX at login |
-| `bin/tunnel-setup.sh` | creates and starts the Cloudflare Tunnel |
-| `bin/uninstall.sh` | stops and removes both services |
+| `bin/install.sh` | builds the overlay, writes `run/mediamtx.yml` with the login, starts the services |
+| `overlay/main.swift` | the on-screen "CAMERA LIVE" frame and banner |
+| `bin/ssh-tunnel-setup.sh` | SSH reverse tunnel to your own server |
+| `bin/tunnel-setup.sh` | Cloudflare Tunnel |
+| `bin/uninstall.sh` | stops and removes all services |
 
-Logs are in `logs/`.
+Not in git: `config.env` (password), `run/`, `logs/`.
 
 ## Notes
 
-- Starting `bin/capture.sh` from some terminals or app sandboxes can hang
-  on camera access. Test through the service and the page instead.
+- Change the password by editing `CAM_PASS` in `config.env` and running
+  `bin/install.sh` again.
+- Running `bin/capture.sh` by hand from some terminals or app sandboxes can
+  hang on camera access. Test through the service and the page instead.
 - If the camera sees other people, check the notice and consent rules that
-  apply to you before using it. Audio is off.
+  apply to you before using it.

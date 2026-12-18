@@ -1,11 +1,13 @@
 # MediaMTX settings for mac-cam.
-# Everything listens on this Mac only (127.0.0.1). The outside world reaches
-# the HLS port through the Cloudflare tunnel, behind a login.
+# bin/install.sh copies this file to run/mediamtx.yml and adds the viewer
+# user name and password from config.env. Do not put a password here.
 
 logLevel: info
 logDestinations: [stdout]
 
-api: false
+# Local status only; the screen overlay reads it.
+api: true
+apiAddress: 127.0.0.1:9997
 metrics: false
 pprof: false
 playback: false
@@ -21,8 +23,10 @@ rtspTransports: [tcp]
 
 # HLS is what the phone's browser plays.
 hls: true
-hlsAddress: 127.0.0.1:8888
-hlsVariant: lowLatency
+# Open to the local network; viewers need the password.
+hlsAddress: :8888
+# fmp4 plays over plain http on iPhone. lowLatency needs https.
+hlsVariant: fmp4
 hlsSegmentCount: 7
 hlsSegmentDuration: 1s
 hlsPartDuration: 200ms

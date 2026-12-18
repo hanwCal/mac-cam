@@ -2,9 +2,8 @@
 # Publishes the camera page at https://<hostname> through a Cloudflare Tunnel.
 # Usage: bin/tunnel-setup.sh cam.example.com
 #
-# BEFORE running this, protect the hostname with Cloudflare Access (see
-# README, "Outside access"). Without Access the page is open to anyone who
-# has the address.
+# Viewers still need the camera password. For a second lock, add a
+# Cloudflare Access application for the hostname (see README).
 set -euo pipefail
 HOST="${1:?usage: bin/tunnel-setup.sh cam.example.com}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
