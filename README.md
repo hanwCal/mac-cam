@@ -8,14 +8,20 @@ browser. No app on the phone.
 - **Visible:** while the camera is on, every screen of the Mac shows a red
   frame and a "CAMERA LIVE" banner above all other apps, with the number of
   people watching.
-- **Password:** every viewer signs in with a user name and password.
-- **Plays anywhere:** video is HLS, which iPhone Safari and Android Chrome
-  play natively. Expect a delay of a few seconds. Audio is off.
+- **Sign in once:** a sign-in page asks for the user name and password and
+  then remembers that browser for a year.
+- **Handy viewer:** full-height video with Stop/Watch, Photo (saves the
+  current frame), Full screen and Sign out. Leaving the page, switching
+  apps or locking the phone stops the stream; coming back resumes it.
+- **Plays anywhere:** video is HLS. Expect a delay of a few seconds. Audio
+  is off.
 
 ```
-camera -> ffmpeg -> MediaMTX :8888 -> same Wi-Fi:  http://<mac>.local:8888/cam/
-          (on demand)   |
-                        +-> tunnel -> your server or Cloudflare -> https://<host>/cam/
+camera -> ffmpeg -> MediaMTX (this Mac only) -> web/server.py :8888
+          (on demand)                            sign-in, viewer page
+                                                   |
+                 same Wi-Fi:  http://<mac>.local:8888/cam/
+                 outside:     tunnel -> your server or Cloudflare -> https://<host>/cam/
 ```
 
 ## Install
@@ -28,7 +34,8 @@ brew install mediamtx ffmpeg
 bin/install.sh
 ```
 
-This starts two login services: MediaMTX and the screen overlay. It prints
+This starts three login services: MediaMTX, the web front and the screen
+overlay. It prints
 the address for the same Wi-Fi. The user name and password are created once
 and kept in `config.env`, which is not in git.
 
@@ -44,7 +51,7 @@ ffmpeg -f avfoundation -list_devices true -i ""
 
 ## Outside access
 
-Pick one. In both, the password is still checked by MediaMTX on the Mac.
+Pick one. In both, the sign-in is still checked on the Mac.
 
 ### A. A server you own (SSH reverse tunnel)
 
@@ -100,9 +107,11 @@ For a second lock, add a Cloudflare Access application for the hostname
 
 | File | What it does |
 | --- | --- |
-| `mediamtx.yml` | MediaMTX settings, without the password |
+| `mediamtx.yml` | MediaMTX settings (listens on this Mac only) |
+| `web/server.py` | sign-in, remember cookie, passes video requests to MediaMTX |
+| `web/login.html`, `web/viewer.html` | the two pages |
 | `bin/capture.sh` | ffmpeg command that reads the camera |
-| `bin/install.sh` | builds the overlay, writes `run/mediamtx.yml` with the login, starts the services |
+| `bin/install.sh` | creates the login, builds the overlay, starts the services |
 | `overlay/main.swift` | the on-screen "CAMERA LIVE" frame and banner |
 | `bin/ssh-tunnel-setup.sh` | SSH reverse tunnel to your own server |
 | `bin/tunnel-setup.sh` | Cloudflare Tunnel |
@@ -113,7 +122,11 @@ Not in git: `config.env` (password), `run/`, `logs/`.
 ## Notes
 
 - Change the password by editing `CAM_PASS` in `config.env` and running
-  `bin/install.sh` again.
+  `bin/install.sh` again. This also signs every browser out.
+- After 10 wrong sign-in tries in 10 minutes, sign-in is refused until the
+  10 minutes have passed.
+- On browsers other than iPhone and iPad Safari, the viewer loads hls.js
+  from the jsDelivr CDN.
 - Running `bin/capture.sh` by hand from some terminals or app sandboxes can
   hang on camera access. Test through the service and the page instead.
 - If the camera sees other people, check the notice and consent rules that

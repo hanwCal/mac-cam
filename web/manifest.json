@@ -1,0 +1,9 @@
+{
+  "name": "mac-cam",
+  "short_name": "Camera",
+  "start_url": "/cam/",
+  "scope": "/cam/",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000"
+}

@@ -1,6 +1,6 @@
 # MediaMTX settings for mac-cam.
-# bin/install.sh copies this file to run/mediamtx.yml and adds the viewer
-# user name and password from config.env. Do not put a password here.
+# Everything here listens on this Mac only (127.0.0.1). Viewers reach the
+# video through web/server.py, which checks the sign-in first.
 
 logLevel: info
 logDestinations: [stdout]
@@ -23,8 +23,7 @@ rtspTransports: [tcp]
 
 # HLS is what the phone's browser plays.
 hls: true
-# Open to the local network; viewers need the password.
-hlsAddress: :8888
+hlsAddress: 127.0.0.1:8889
 # fmp4 plays over plain http on iPhone. lowLatency needs https.
 hlsVariant: fmp4
 hlsSegmentCount: 7
