@@ -78,6 +78,12 @@ the Mac.
    ```
 3. Open `https://cam.example.com/cam/` on the phone.
 
+**More than one Mac on the same server:** give each Mac its own page path
+and tunnel port. On the second Mac put `CAM_PATH="cam2"` in `config.env`,
+run `bin/install.sh`, then `bin/ssh-tunnel-setup.sh my-server 18889`, and
+add a second route on the server: `handle /cam2/* { reverse_proxy
+127.0.0.1:18889 }`. Each Mac has its own password.
+
 ### B. Cloudflare Tunnel
 
 You need a domain managed in Cloudflare.

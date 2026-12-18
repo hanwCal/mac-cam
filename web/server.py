@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "web")
 LISTEN = ("0.0.0.0", int(os.environ.get("CAM_WEB_PORT", "8888")))
 UPSTREAM = ("127.0.0.1", int(os.environ.get("CAM_HLS_PORT", "8889")))
-PREFIX = "/cam"
+STREAM = "/cam"          # MediaMTX path name; the same on every Mac
 COOKIE = "maccam"
 REMEMBER_SECONDS = 365 * 24 * 3600
 
@@ -51,6 +51,11 @@ def read_config():
 
 
 CFG = read_config()
+# Address of the pages: /cam by default. Give each Mac its own CAM_PATH when
+# several share one public server.
+PREFIX = "/" + CFG.get("CAM_PATH", "cam").strip("/")
+if not PREFIX[1:].replace("-", "").replace("_", "").isalnum():
+    sys.exit("CAM_PATH may only contain letters, digits, - and _")
 # Changing the password also signs every browser out.
 KEY = hashlib.sha256((CFG["CAM_SECRET"] + "\n" + CFG["CAM_PASS"]).encode()).digest()
 
@@ -193,7 +198,7 @@ class Handler(BaseHTTPRequestHandler):
             conn = http.client.HTTPConnection(UPSTREAM[0], UPSTREAM[1], timeout=30)
             headers = {k: v for k, v in self.headers.items()
                        if k.lower() not in ("host", "connection", "accept-encoding", "authorization")}
-            conn.request(self.command, self.path, headers=headers)
+            conn.request(self.command, STREAM + self.path[len(PREFIX):], headers=headers)
             resp = conn.getresponse()
             body = resp.read()
         except OSError:
@@ -207,6 +212,8 @@ class Handler(BaseHTTPRequestHandler):
         for name, value in resp.getheaders():
             if name.lower() in ("connection", "transfer-encoding", "content-length", "keep-alive", "server"):
                 continue
+            if name.lower() == "location" and value.startswith(STREAM + "/"):
+                value = PREFIX + value[len(STREAM):]
             self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
