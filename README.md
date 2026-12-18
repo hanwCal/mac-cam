@@ -54,7 +54,8 @@ and lower case.
 The first time the camera opens, macOS may ask for camera access: click
 Allow.
 
-To pick another camera or size, see `config.env.example`. List camera names
+To pick another camera or size, or make the red frame and banner fainter
+(`OVERLAY_OPACITY`), see `config.env.example`. List camera names
 with:
 
 ```bash

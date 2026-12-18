@@ -20,6 +20,17 @@ let viewersURL = CommandLine.arguments.count > 2
     : (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
         .deletingLastPathComponent().appendingPathComponent("viewers.json")
 let bannerFont = NSFont.systemFont(ofSize: 16, weight: .bold)
+// How solid the frame and banner look, from OVERLAY_OPACITY in config.env:
+// 0.36 or 36% for 36 %. Fully solid by default, and never below 10 %, so
+// the camera is never on unseen.
+let opacity: CGFloat = {
+    guard CommandLine.arguments.count > 3 else { return 1 }
+    let raw = CommandLine.arguments[3].trimmingCharacters(in: .whitespaces)
+    let percent = raw.hasSuffix("%")
+    guard var value = Double(percent ? String(raw.dropLast()) : raw) else { return 1 }
+    if percent || value > 1 { value /= 100 }
+    return CGFloat(min(max(value, 0.1), 1))
+}()
 
 // Names of the people watching now, oldest first, or nil when the web front
 // has not written the list lately (it rewrites it every second while anyone
@@ -76,6 +87,8 @@ final class Overlay: NSObject, NSApplicationDelegate {
     }()
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        print("mac-cam overlay: path \(pathName), opacity \(Int((opacity * 100).rounded())) %")
+        fflush(stdout)
         NotificationCenter.default.addObserver(
             self, selector: #selector(rebuild),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -195,6 +208,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
             w.setFrame(frame, display: false)
             w.isOpaque = false
             w.backgroundColor = .clear
+            w.alphaValue = opacity
             w.hasShadow = false
             w.ignoresMouseEvents = true
             w.isReleasedWhenClosed = false

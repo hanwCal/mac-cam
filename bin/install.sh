@@ -50,13 +50,21 @@ PL
   launchctl bootstrap "gui/$(id -u)" "$plist"
 }
 
+# setting <name> <default>: a value from config.env.
+setting() {
+  local v
+  v="$(sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$ROOT/config.env" | tail -1)"
+  echo "${v:-$2}"
+}
+OPACITY="$(setting OVERLAY_OPACITY 1)"
+case "$OPACITY" in *[!0-9.%]*) echo "OVERLAY_OPACITY must be a number such as 0.36 or 36%"; exit 1 ;; esac
+
 agent com.mac-cam.mediamtx mediamtx "$MEDIAMTX" "$ROOT/mediamtx.yml"
 agent com.mac-cam.web      web      /usr/bin/python3 "$ROOT/web/server.py"
-agent com.mac-cam.overlay  overlay  "$ROOT/run/mac-cam-overlay" cam
+agent com.mac-cam.overlay  overlay  "$ROOT/run/mac-cam-overlay" cam "$ROOT/run/viewers.json" "$OPACITY"
 rm -f "$ROOT/run/mediamtx.yml"
 
-CAM_PATH="$(sed -n 's/^CAM_PATH="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$ROOT/config.env" | tail -1)"
-CAM_PATH="${CAM_PATH:-cam}"
+CAM_PATH="$(setting CAM_PATH cam)"
 echo "Started."
 echo "On this Mac:       http://127.0.0.1:8888/$CAM_PATH/"
 echo "On the same Wi-Fi: http://$(scutil --get LocalHostName).local:8888/$CAM_PATH/"
