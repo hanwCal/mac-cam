@@ -31,7 +31,7 @@ hlsSegmentCount: 7
 hlsSegmentDuration: 1s
 hlsPartDuration: 200ms
 hlsAlwaysRemux: false
-hlsMuxerCloseAfter: 20s
+hlsMuxerCloseAfter: 6s
 
 paths:
   cam:
@@ -39,4 +39,4 @@ paths:
     runOnDemand: ./bin/capture.sh
     runOnDemandRestart: true
     runOnDemandStartTimeout: 20s
-    runOnDemandCloseAfter: 10s
+    runOnDemandCloseAfter: 2s

@@ -2,11 +2,16 @@
 // screen and a "CAMERA LIVE" banner at the top, above all other apps.
 // It is click-through, so it never blocks work. It asks MediaMTX's local
 // status API once a second whether the camera path is online.
+//
+// It also closes viewer sessions that have gone quiet. MediaMTX keeps a
+// session for about 30 s after the viewer's page is closed, which keeps the
+// camera on; closing it here lets the camera stop within a few seconds.
 
 import AppKit
 
 let pathName = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "cam"
-let statusURL = URL(string: "http://127.0.0.1:9997/v3/paths/get/\(pathName)")!
+let api = "http://127.0.0.1:9997/v3"
+let statusURL = URL(string: "\(api)/paths/get/\(pathName)")!
 
 final class BorderView: NSView {
     override func draw(_ dirtyRect: NSRect) {
@@ -22,6 +27,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
     var labels: [NSTextField] = []
     var live = false
     var text = ""
+    var quietPolls = 0
     let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 2
@@ -45,7 +51,45 @@ final class Overlay: NSObject, NSApplicationDelegate {
                 online = (obj["online"] as? Bool) ?? (obj["ready"] as? Bool) ?? false
                 readers = (obj["readerCount"] as? Int) ?? (obj["readers"] as? [Any])?.count ?? 0
             }
-            DispatchQueue.main.async { self?.update(online: online, readers: readers) }
+            DispatchQueue.main.async {
+                self?.update(online: online, readers: readers)
+                if online && readers > 0 { self?.checkQuiet() } else { self?.quietPolls = 0 }
+            }
+        }.resume()
+    }
+
+    // Camera is on and sessions exist, but nobody has fetched video for a
+    // while (MediaMTX has already closed the HLS muxer): close the sessions.
+    func checkQuiet() {
+        getItems("\(api)/hlsmuxers/list") { [weak self] muxers in
+            guard let self = self else { return }
+            if muxers.contains(where: { ($0["path"] as? String) == pathName }) {
+                self.quietPolls = 0
+                return
+            }
+            self.quietPolls += 1
+            if self.quietPolls < 3 { return }
+            self.quietPolls = 0
+            self.getItems("\(api)/hlssessions/list") { sessions in
+                for s in sessions where (s["path"] as? String) == pathName {
+                    guard let id = s["id"] as? String,
+                          let url = URL(string: "\(api)/hlssessions/kick/\(id)") else { continue }
+                    var req = URLRequest(url: url)
+                    req.httpMethod = "POST"
+                    self.session.dataTask(with: req).resume()
+                }
+            }
+        }
+    }
+
+    func getItems(_ url: String, _ done: @escaping ([[String: Any]]) -> Void) {
+        session.dataTask(with: URL(string: url)!) { data, _, _ in
+            var items: [[String: Any]] = []
+            if let data = data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                items = (obj["items"] as? [[String: Any]]) ?? []
+            }
+            DispatchQueue.main.async { done(items) }
         }.resume()
     }
 

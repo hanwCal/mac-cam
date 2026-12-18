@@ -4,7 +4,7 @@ Turn a Mac that is always on into a camera you can open from your phone's
 browser. No app on the phone.
 
 - **On demand:** the camera runs only while someone is watching. It turns
-  off about a minute after the last viewer leaves.
+  off about 10 seconds after the last viewer closes the page.
 - **Visible:** while the camera is on, every screen of the Mac shows a red
   frame and a "CAMERA LIVE" banner above all other apps, with the number of
   people watching.
