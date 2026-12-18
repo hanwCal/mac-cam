@@ -6,13 +6,20 @@ with a long-lived cookie, and passes the video requests on to MediaMTX,
 which listens on this Mac only.
 
 Standard library only. Settings come from config.env next to this folder:
-CAM_USER, CAM_PASS and CAM_SECRET (all created by bin/install.sh).
+CAM_USER, CAM_PASS and CAM_SECRET (all created by bin/install.sh), plus
+CAM_USER_<n> / CAM_PASS_<n> for more people (bin/add-user.sh adds them).
+
+It also notes who is fetching video and writes their names to
+run/viewers.json, which the screen overlay shows.
 """
 
+import base64
 import hashlib
 import hmac
 import http.client
+import json
 import os
+import re
 import sys
 import threading
 import time
@@ -26,6 +33,13 @@ UPSTREAM = ("127.0.0.1", int(os.environ.get("CAM_HLS_PORT", "8889")))
 STREAM = "/cam"          # MediaMTX path name; the same on every Mac
 COOKIE = "maccam"
 REMEMBER_SECONDS = 365 * 24 * 3600
+
+# Who is watching: a browser counts as watching while it fetches video, and
+# for WATCH_GRACE seconds after its last request.
+VIEWERS_FILE = os.path.join(ROOT, "run", "viewers.json")
+WATCH_GRACE = 8
+_watching = {}           # cookie value -> [name, since, last request]
+_watch_lock = threading.Lock()
 
 # Sign-in attempts: after MAX_FAILS wrong tries inside WINDOW seconds, every
 # attempt is refused until the window has passed.
@@ -50,32 +64,131 @@ def read_config():
     return cfg
 
 
+def read_accounts(cfg):
+    """Return {folded name: (name, password)}: CAM_USER first, then CAM_USER_<n>."""
+    pairs = [("CAM_USER", "CAM_PASS")]
+    numbers = sorted(int(m.group(1)) for m in
+                     (re.match(r"CAM_USER_(\d+)$", k) for k in cfg) if m)
+    pairs += [("CAM_USER_%d" % n, "CAM_PASS_%d" % n) for n in numbers]
+    accounts = {}
+    for user_key, pass_key in pairs:
+        name, password = cfg.get(user_key, "").strip(), cfg.get(pass_key, "")
+        if not name or not password:
+            sys.stderr.write("config.env: %s has no %s, skipped\n" % (user_key, pass_key))
+            continue
+        if name.casefold() in accounts:
+            sys.stderr.write("config.env: user name %r is used twice, %s skipped\n" % (name, user_key))
+            continue
+        accounts[name.casefold()] = (name, password)
+    return accounts
+
+
 CFG = read_config()
+ACCOUNTS = read_accounts(CFG)
 # Address of the pages: /cam by default. Give each Mac its own CAM_PATH when
 # several share one public server.
 PREFIX = "/" + CFG.get("CAM_PATH", "cam").strip("/")
 if not PREFIX[1:].replace("-", "").replace("_", "").isalnum():
     sys.exit("CAM_PATH may only contain letters, digits, - and _")
-# Changing the password also signs every browser out.
-KEY = hashlib.sha256((CFG["CAM_SECRET"] + "\n" + CFG["CAM_PASS"]).encode()).digest()
 
 
-def sign(expires):
-    return hmac.new(KEY, str(expires).encode(), hashlib.sha256).hexdigest()
+# Cookie: <name in base64url>.<expiry>.<signature>. Each account signs with a
+# key made from its own name and password, so changing one password (or
+# deleting the account) signs out only that person's browsers.
+def account_key(name, password):
+    return hashlib.sha256((CFG["CAM_SECRET"] + "\n" + name + "\n" + password).encode()).digest()
 
 
-def make_token():
-    expires = int(time.time()) + REMEMBER_SECONDS
-    return "%d.%s" % (expires, sign(expires))
+def sign(key, text):
+    return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
 
 
-def token_ok(token):
+def make_token(name, password):
+    tag = base64.urlsafe_b64encode(name.encode()).decode().rstrip("=")
+    body = "%s.%d" % (tag, int(time.time()) + REMEMBER_SECONDS)
+    return body + "." + sign(account_key(name, password), body)
+
+
+# Cookies made before named accounts: <expiry>.<signature>, for CAM_USER.
+LEGACY_KEY = hashlib.sha256((CFG["CAM_SECRET"] + "\n" + CFG["CAM_PASS"]).encode()).digest()
+
+
+def token_user(token):
+    """Return the account name a cookie belongs to, or None."""
+    parts = token.split(".")
     try:
-        expires, mac = token.split(".", 1)
-        expires = int(expires)
-    except ValueError:
-        return False
-    return expires > time.time() and hmac.compare_digest(mac, sign(expires))
+        expires = int(parts[-2])
+    except (ValueError, IndexError):
+        return None
+    if expires <= time.time():
+        return None
+    if len(parts) == 2:
+        if hmac.compare_digest(parts[1], sign(LEGACY_KEY, parts[0])):
+            return CFG["CAM_USER"].strip()
+        return None
+    if len(parts) != 3:
+        return None
+    try:
+        tag = parts[0]
+        name = base64.urlsafe_b64decode(tag + "=" * (-len(tag) % 4)).decode()
+    except (ValueError, UnicodeDecodeError):
+        return None
+    account = ACCOUNTS.get(name.casefold())
+    if not account or account[0] != name:
+        return None
+    good = sign(account_key(*account), parts[0] + "." + parts[1])
+    return name if hmac.compare_digest(parts[2], good) else None
+
+
+def note(who, text):
+    sys.stderr.write("%s %s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), who, text))
+    sys.stderr.flush()
+
+
+def seen(token, name, client):
+    now = time.time()
+    with _watch_lock:
+        entry = _watching.get(token)
+        if entry:
+            entry[2] = now
+            return
+        _watching[token] = [name, now, now]
+    note(client, "%s started watching" % name)
+
+
+def write_viewers(viewers):
+    tmp = VIEWERS_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"updated": time.time(), "viewers": viewers}, f)
+    os.replace(tmp, VIEWERS_FILE)
+
+
+def watch_loop():
+    """Once a second: drop browsers that went quiet, write run/viewers.json."""
+    os.makedirs(os.path.dirname(VIEWERS_FILE), exist_ok=True)
+    write_viewers([])
+    was_empty = True
+    while True:
+        time.sleep(1)
+        now = time.time()
+        gone = []
+        with _watch_lock:
+            for token, (name, since, last) in list(_watching.items()):
+                if now - last > WATCH_GRACE:
+                    gone.append(name)
+                    del _watching[token]
+            viewers = sorted(({"name": n, "since": int(s)} for n, s, _ in _watching.values()),
+                             key=lambda v: v["since"])
+        for name in gone:
+            note("-", "%s stopped watching" % name)
+        # Rewritten every second while anyone watches, so the overlay can
+        # tell a fresh list from one left behind by a stopped server.
+        if viewers or not was_empty:
+            try:
+                write_viewers(viewers)
+            except OSError as e:
+                note("-", "cannot write %s: %s" % (VIEWERS_FILE, e))
+        was_empty = not viewers
 
 
 def too_many_fails():
@@ -99,19 +212,26 @@ class Handler(BaseHTTPRequestHandler):
         # Log sign-ins and errors only, not every video segment.
         pass
 
+    def client(self):
+        return self.headers.get("X-Forwarded-For") or self.client_address[0]
+
     def note(self, text):
-        who = self.headers.get("X-Forwarded-For") or self.client_address[0]
-        sys.stderr.write("%s %s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), who, text))
-        sys.stderr.flush()
+        note(self.client(), text)
 
     # ---- helpers -------------------------------------------------------
 
-    def signed_in(self):
+    def session(self):
+        """Return (account name, cookie value) of a signed-in browser, else (None, None)."""
         for part in (self.headers.get("Cookie") or "").split(";"):
             name, _, value = part.strip().partition("=")
-            if name == COOKIE and token_ok(value):
-                return True
-        return False
+            if name == COOKIE:
+                user = token_user(value)
+                if user:
+                    return user, value
+        return None, None
+
+    def signed_in(self):
+        return self.session()[0] is not None
 
     def is_https(self):
         return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
@@ -158,8 +278,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == PREFIX + "/manifest.json":
             return self.send_body(200, page("manifest.json"), "application/manifest+json")
         if path.startswith(PREFIX + "/"):
-            if not self.signed_in():
+            user, token = self.session()
+            if not user:
                 return self.send_body(401, b"sign in first\n", "text/plain")
+            if self.command == "GET":
+                seen(token, user, self.client())
             return self.proxy()
         self.send_body(404, b"not found\n", "text/plain")
 
@@ -179,18 +302,20 @@ class Handler(BaseHTTPRequestHandler):
         if too_many_fails():
             self.note("sign-in refused: too many wrong tries")
             return self.redirect(PREFIX + "/?e=wait")
-        user = (form.get("username") or [""])[0].strip()
+        typed = (form.get("username") or [""])[0].strip()
         password = (form.get("password") or [""])[0]
-        good = hmac.compare_digest(user.encode(), CFG["CAM_USER"].encode()) and \
-            hmac.compare_digest(password.encode(), CFG["CAM_PASS"].encode())
+        # User names match without regard to upper and lower case.
+        account = ACCOUNTS.get(typed.casefold())
+        good = account is not None and \
+            hmac.compare_digest(password.encode(), account[1].encode())
         if not good:
             with _fails_lock:
                 _fails.append(time.time())
             time.sleep(1)
-            self.note("sign-in failed")
+            self.note("sign-in failed (%s)" % ("user " + account[0] if account else "unknown user"))
             return self.redirect(PREFIX + "/?e=wrong")
-        self.note("signed in")
-        self.redirect(PREFIX + "/", [self.cookie(make_token(), REMEMBER_SECONDS)])
+        self.note("%s signed in" % account[0])
+        self.redirect(PREFIX + "/", [self.cookie(make_token(*account), REMEMBER_SECONDS)])
 
     def proxy(self):
         """Pass a video request to MediaMTX and return its answer unchanged."""
@@ -233,5 +358,7 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
-    print("mac-cam web on %s:%d, video from %s:%d" % (LISTEN + UPSTREAM), flush=True)
+    print("mac-cam web on %s:%d, video from %s:%d, %d account(s)"
+          % (LISTEN + UPSTREAM + (len(ACCOUNTS),)), flush=True)
+    threading.Thread(target=watch_loop, daemon=True).start()
     Server(LISTEN, Handler).serve_forever()

@@ -1,7 +1,9 @@
 // mac-cam overlay: while the camera is on, draws a red frame around every
 // screen and a "CAMERA LIVE" banner at the top, above all other apps.
 // It is click-through, so it never blocks work. It asks MediaMTX's local
-// status API once a second whether the camera path is online.
+// status API once a second whether the camera path is online, and reads the
+// names of the people watching from run/viewers.json (written by
+// web/server.py).
 //
 // It also closes viewer sessions that have gone quiet. MediaMTX keeps a
 // session for about 30 s after the viewer's page is closed, which keeps the
@@ -12,6 +14,44 @@ import AppKit
 let pathName = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "cam"
 let api = "http://127.0.0.1:9997/v3"
 let statusURL = URL(string: "\(api)/paths/get/\(pathName)")!
+// The overlay binary lives in run/, next to viewers.json.
+let viewersURL = CommandLine.arguments.count > 2
+    ? URL(fileURLWithPath: CommandLine.arguments[2])
+    : (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
+        .deletingLastPathComponent().appendingPathComponent("viewers.json")
+let bannerFont = NSFont.systemFont(ofSize: 16, weight: .bold)
+
+// Names of the people watching now, oldest first, or nil when the web front
+// has not written the list lately (it rewrites it every second while anyone
+// watches).
+func viewerNames() -> [String]? {
+    guard let data = try? Data(contentsOf: viewersURL),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let updated = obj["updated"] as? Double,
+          let list = obj["viewers"] as? [[String: Any]] else { return nil }
+    let names = list.compactMap { $0["name"] as? String }
+    if !names.isEmpty && Date().timeIntervalSince1970 - updated > 5 { return nil }
+    return names
+}
+
+// "Sam", "Sam and Ana", "Sam, Ana and Lee", "Sam, Ana, Lee and 2 others";
+// one name watching on two devices shows as "Sam on 2 devices".
+func describe(_ names: [String]) -> String {
+    var order: [String] = []
+    var count: [String: Int] = [:]
+    for n in names {
+        if count[n] == nil { order.append(n) }
+        count[n, default: 0] += 1
+    }
+    var parts = order.map { count[$0]! > 1 ? "\($0) on \(count[$0]!) devices" : $0 }
+    if parts.count > 4 {
+        let others = parts.count - 3
+        parts = Array(parts.prefix(3)) + ["\(others) others"]
+    }
+    let list = parts.count == 1 ? parts[0]
+        : parts.dropLast().joined(separator: ", ") + " and " + parts.last!
+    return list + (order.count == 1 ? " is watching" : " are watching")
+}
 
 final class BorderView: NSView {
     override func draw(_ dirtyRect: NSRect) {
@@ -25,6 +65,7 @@ final class BorderView: NSView {
 final class Overlay: NSObject, NSApplicationDelegate {
     var windows: [NSWindow] = []
     var labels: [NSTextField] = []
+    var pills: [NSView] = []
     var live = false
     var text = ""
     var quietPolls = 0
@@ -51,8 +92,9 @@ final class Overlay: NSObject, NSApplicationDelegate {
                 online = (obj["online"] as? Bool) ?? (obj["ready"] as? Bool) ?? false
                 readers = (obj["readerCount"] as? Int) ?? (obj["readers"] as? [Any])?.count ?? 0
             }
+            let names = viewerNames()
             DispatchQueue.main.async {
-                self?.update(online: online, readers: readers)
+                self?.update(online: online, readers: readers, names: names ?? [])
                 if online && readers > 0 { self?.checkQuiet() } else { self?.quietPolls = 0 }
             }
         }.resume()
@@ -93,9 +135,11 @@ final class Overlay: NSObject, NSApplicationDelegate {
         }.resume()
     }
 
-    func update(online: Bool, readers: Int) {
+    func update(online: Bool, readers: Int, names: [String]) {
         let newText: String
-        if readers == 1 {
+        if !names.isEmpty {
+            newText = "●  CAMERA LIVE  ·  " + describe(names)
+        } else if readers == 1 {
             newText = "●  CAMERA LIVE  ·  1 person is watching"
         } else if readers > 1 {
             newText = "●  CAMERA LIVE  ·  \(readers) people are watching"
@@ -107,8 +151,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
         text = newText
         if live {
             if windows.isEmpty { build() }
-            labels.forEach { $0.stringValue = text }
-            windows.forEach { $0.orderFrontRegardless() }
+            show()
         } else {
             teardown()
         }
@@ -118,15 +161,31 @@ final class Overlay: NSObject, NSApplicationDelegate {
         teardown()
         if live {
             build()
-            labels.forEach { $0.stringValue = text }
-            windows.forEach { $0.orderFrontRegardless() }
+            show()
         }
+    }
+
+    // Set the banner text and size the red pill to fit it.
+    func show() {
+        let textW = ceil((text as NSString).size(withAttributes: [.font: bannerFont]).width)
+        for (i, pill) in pills.enumerated() {
+            let screenW = windows[i].frame.width
+            let w = min(max(460, textW + 48), screenW - 40)
+            var f = pill.frame
+            f.origin.x = (screenW - w) / 2
+            f.size.width = w
+            pill.frame = f
+            labels[i].frame.size.width = w
+            labels[i].stringValue = text
+        }
+        windows.forEach { $0.orderFrontRegardless() }
     }
 
     func teardown() {
         windows.forEach { $0.orderOut(nil) }
         windows.removeAll()
         labels.removeAll()
+        pills.removeAll()
     }
 
     func build() {
@@ -155,15 +214,17 @@ final class Overlay: NSObject, NSApplicationDelegate {
             pill.layer?.cornerRadius = pillH / 2
 
             let label = NSTextField(labelWithString: text)
-            label.font = .systemFont(ofSize: 16, weight: .bold)
+            label.font = bannerFont
             label.textColor = .white
             label.alignment = .center
+            label.lineBreakMode = .byTruncatingTail
             label.frame = NSRect(x: 0, y: (pillH - 21) / 2, width: pillW, height: 21)
             pill.addSubview(label)
             root.addSubview(pill)
 
             windows.append(w)
             labels.append(label)
+            pills.append(pill)
         }
     }
 }
