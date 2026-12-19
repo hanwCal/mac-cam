@@ -7,7 +7,9 @@ browser. No app on the phone.
   off about 10 seconds after the last viewer closes the page.
 - **Visible:** while the camera is on, every screen of the Mac shows a red
   frame and a "CAMERA LIVE" banner above all other apps, with the names of
-  the people watching ("Sam and viewer are watching").
+  the people watching ("Sam and viewer are watching"). A soft chime plays
+  when the camera turns on, when someone else starts watching, and when
+  someone stops.
 - **Sign in once:** a sign-in page asks for the user name and password and
   then remembers that browser for a year. Each person can have their own
   account.
@@ -54,8 +56,9 @@ and lower case.
 The first time the camera opens, macOS may ask for camera access: click
 Allow.
 
-To pick another camera or size, or make the red frame and banner fainter
-(`OVERLAY_OPACITY`), see `config.env.example`. List camera names
+To pick another camera or size, make the red frame and banner fainter
+(`OVERLAY_OPACITY`), or make the chimes quieter or turn them off
+(`SOUND_VOLUME`), see `config.env.example`. List camera names
 with:
 
 ```bash
@@ -132,7 +135,7 @@ For a second lock, add a Cloudflare Access application for the hostname
 | `bin/capture.sh` | ffmpeg command that reads the camera |
 | `bin/install.sh` | creates the login, builds the overlay, starts the services |
 | `bin/add-user.sh` | adds a sign-in for one more person |
-| `overlay/main.swift` | the on-screen "CAMERA LIVE" frame and banner |
+| `overlay/main.swift` | the on-screen "CAMERA LIVE" frame and banner, and the chimes |
 | `bin/ssh-tunnel-setup.sh` | SSH reverse tunnel to your own server |
 | `bin/tunnel-setup.sh` | Cloudflare Tunnel |
 | `bin/uninstall.sh` | stops and removes all services |

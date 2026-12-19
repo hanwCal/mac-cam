@@ -5,6 +5,9 @@
 // names of the people watching from run/viewers.json (written by
 // web/server.py).
 //
+// It plays a soft chime when the camera turns on, and when someone starts or
+// stops watching.
+//
 // It also closes viewer sessions that have gone quiet. MediaMTX keeps a
 // session for about 30 s after the viewer's page is closed, which keeps the
 // camera on; closing it here lets the camera stop within a few seconds.
@@ -20,17 +23,66 @@ let viewersURL = CommandLine.arguments.count > 2
     : (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
         .deletingLastPathComponent().appendingPathComponent("viewers.json")
 let bannerFont = NSFont.systemFont(ofSize: 16, weight: .bold)
-// How solid the frame and banner look, from OVERLAY_OPACITY in config.env:
-// 0.36 or 36% for 36 %. Fully solid by default, and never below 10 %, so
-// the camera is never on unseen.
-let opacity: CGFloat = {
-    guard CommandLine.arguments.count > 3 else { return 1 }
-    let raw = CommandLine.arguments[3].trimmingCharacters(in: .whitespaces)
+// A number from the command line: 0.36 or 36% both mean 36 %.
+func fraction(_ index: Int, fallback: Double, least: Double) -> Double {
+    guard CommandLine.arguments.count > index else { return fallback }
+    let raw = CommandLine.arguments[index].trimmingCharacters(in: .whitespaces)
     let percent = raw.hasSuffix("%")
-    guard var value = Double(percent ? String(raw.dropLast()) : raw) else { return 1 }
+    guard var value = Double(percent ? String(raw.dropLast()) : raw) else { return fallback }
     if percent || value > 1 { value /= 100 }
-    return CGFloat(min(max(value, 0.1), 1))
-}()
+    return min(max(value, least), 1)
+}
+// How solid the frame and banner look, from OVERLAY_OPACITY in config.env.
+// Fully solid by default, and never below 10 %, so the camera is never on
+// unseen.
+let opacity = CGFloat(fraction(3, fallback: 1, least: 0.1))
+// How loud the chimes are, from SOUND_VOLUME in config.env: a share of the
+// Mac's volume, 0 for none.
+let soundVolume = Float(fraction(4, fallback: 0.5, least: 0))
+
+enum Chime { case cameraOn, join, leave }
+
+// A soft bell: each note is a sine with a faint octave above it, fading in
+// quickly and out slowly; notes start `gap` seconds apart. Returns a WAV file.
+func chimeWAV(_ notes: [Double], gap: Double, level: Double) -> Data {
+    let rate = 44100.0, ring = 1.2
+    let count = Int((gap * Double(notes.count - 1) + ring) * rate)
+    var wave = [Double](repeating: 0, count: count)
+    for (i, freq) in notes.enumerated() {
+        let start = Int(Double(i) * gap * rate)
+        for j in 0..<min(Int(ring * rate), count - start) {
+            let t = Double(j) / rate
+            let envelope = min(t / 0.015, 1) * exp(-t / 0.25)
+            wave[start + j] += envelope * (sin(2 * .pi * freq * t)
+                + 0.15 * exp(-t / 0.1) * sin(4 * .pi * freq * t))
+        }
+    }
+    let peak = wave.map { abs($0) }.max() ?? 1
+    var data = Data()
+    func put<T: FixedWidthInteger>(_ v: T) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+    data.append(contentsOf: Array("RIFF".utf8)); put(UInt32(36 + count * 2))
+    data.append(contentsOf: Array("WAVEfmt ".utf8)); put(UInt32(16))
+    put(UInt16(1)); put(UInt16(1)); put(UInt32(rate)); put(UInt32(rate * 2)); put(UInt16(2)); put(UInt16(16))
+    data.append(contentsOf: Array("data".utf8)); put(UInt32(count * 2))
+    for (k, sample) in wave.enumerated() {
+        let tail = min(Double(count - k) / (0.05 * rate), 1)  // no click at the end
+        put(Int16((sample / peak * level * tail * 32767).rounded()))
+    }
+    return data
+}
+
+func makeChimes() -> [Chime: NSSound] {
+    var sounds: [Chime: NSSound] = [:]
+    for (kind, notes, level) in [(Chime.cameraOn, [523.25, 659.26, 783.99], 0.5),  // C E G, rising
+                                 (Chime.join, [659.26, 880.0], 0.5),               // E up to A
+                                 (Chime.leave, [880.0, 659.26], 0.4)] {            // A down to E, softer
+        let sound = NSSound(data: chimeWAV(notes, gap: 0.14, level: level))
+        if sound == nil { print("chime: cannot load the \(kind) sound") }
+        sound?.volume = soundVolume
+        sounds[kind] = sound
+    }
+    return sounds
+}
 
 // Names of the people watching now, oldest first, or nil when the web front
 // has not written the list lately (it rewrites it every second while anyone
@@ -80,6 +132,16 @@ final class Overlay: NSObject, NSApplicationDelegate {
     var live = false
     var text = ""
     var quietPolls = 0
+    // Chimes: devices per name as last announced, when a name first showed
+    // fewer devices, and whether the first poll has been read yet.
+    lazy var chimes = makeChimes()
+    var started = false
+    var wasOnline = false
+    var heard: [String: Int] = [:]
+    var seenLive: Set<String> = []  // names that watched while the camera was on
+    var fewerSince: [String: Date] = [:]
+    var quietUntil = Date.distantPast
+    var nextChime = Date.distantPast
     let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 2
@@ -87,7 +149,8 @@ final class Overlay: NSObject, NSApplicationDelegate {
     }()
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        print("mac-cam overlay: path \(pathName), opacity \(Int((opacity * 100).rounded())) %")
+        print("mac-cam overlay: path \(pathName), opacity \(Int((opacity * 100).rounded())) %, "
+              + (soundVolume > 0 ? "sound \(Int((soundVolume * 100).rounded())) %" : "sound off"))
         fflush(stdout)
         NotificationCenter.default.addObserver(
             self, selector: #selector(rebuild),
@@ -107,10 +170,68 @@ final class Overlay: NSObject, NSApplicationDelegate {
             }
             let names = viewerNames()
             DispatchQueue.main.async {
+                self?.announce(online: online, names: names ?? [])
                 self?.update(online: online, readers: readers, names: names ?? [])
                 if online && readers > 0 { self?.checkQuiet() } else { self?.quietPolls = 0 }
             }
         }.resume()
+    }
+
+    // Chime when the camera turns on and when someone starts or stops
+    // watching. The first viewer's chime is the camera turning on, and
+    // nobody chimes if the camera never came on for them. A drop must last
+    // 2 s, so a web front restart (which forgets everyone for a second) does
+    // not chime.
+    func announce(online: Bool, names: [String]) {
+        var now: [String: Int] = [:]
+        names.forEach { now[$0, default: 0] += 1 }
+        defer { wasOnline = online }
+        if online { seenLive.formUnion(now.keys) }
+        if !started {  // say nothing about what was going on before we started
+            started = true
+            heard = now
+            return
+        }
+        let t = Date()
+        if online && !wasOnline {
+            chime(.cameraOn, "camera on")
+            quietUntil = t.addingTimeInterval(5)
+        }
+        var joined: [String] = [], left: [String] = []
+        for name in Set(now.keys).union(heard.keys) {
+            let n = now[name] ?? 0, had = heard[name] ?? 0
+            if n > had {
+                if online && t >= quietUntil { joined.append(name) }
+                heard[name] = n
+                fewerSince[name] = nil
+            } else if n < had {
+                let since = fewerSince[name] ?? t
+                fewerSince[name] = since
+                if t.timeIntervalSince(since) >= 2 {
+                    if seenLive.contains(name) { left.append(name) }
+                    if n == 0 { seenLive.remove(name) }
+                    heard[name] = n > 0 ? n : nil
+                    fewerSince[name] = nil
+                }
+            } else {
+                fewerSince[name] = nil
+            }
+        }
+        if !joined.isEmpty { chime(.join, joined.sorted().joined(separator: ", ") + " joined") }
+        if !left.isEmpty { chime(.leave, left.sorted().joined(separator: ", ") + " left") }
+    }
+
+    // Play one chime after another, never on top of each other.
+    func chime(_ kind: Chime, _ what: String) {
+        print("chime: \(what)")
+        fflush(stdout)
+        guard soundVolume > 0, let sound = chimes[kind] else { return }
+        let at = max(Date(), nextChime)
+        nextChime = at.addingTimeInterval(sound.duration + 0.1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + at.timeIntervalSinceNow) {
+            sound.stop()
+            if !sound.play() { print("chime: could not play"); fflush(stdout) }
+        }
     }
 
     // Camera is on and sessions exist, but nobody has fetched video for a

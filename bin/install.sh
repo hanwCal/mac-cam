@@ -2,7 +2,7 @@
 # Installs the login services that run mac-cam for the logged-in user:
 #   com.mac-cam.mediamtx  video server (this Mac only)
 #   com.mac-cam.web       sign-in page, viewer page, port 8888
-#   com.mac-cam.overlay   "CAMERA LIVE" frame on every screen
+#   com.mac-cam.overlay   "CAMERA LIVE" frame on every screen, and chimes
 # Safe to run again after changing settings.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -58,10 +58,12 @@ setting() {
 }
 OPACITY="$(setting OVERLAY_OPACITY 1)"
 case "$OPACITY" in *[!0-9.%]*) echo "OVERLAY_OPACITY must be a number such as 0.36 or 36%"; exit 1 ;; esac
+VOLUME="$(setting SOUND_VOLUME 0.5)"
+case "$VOLUME" in *[!0-9.%]*) echo "SOUND_VOLUME must be a number such as 0.5 or 50% (0 for no sound)"; exit 1 ;; esac
 
 agent com.mac-cam.mediamtx mediamtx "$MEDIAMTX" "$ROOT/mediamtx.yml"
 agent com.mac-cam.web      web      /usr/bin/python3 "$ROOT/web/server.py"
-agent com.mac-cam.overlay  overlay  "$ROOT/run/mac-cam-overlay" cam "$ROOT/run/viewers.json" "$OPACITY"
+agent com.mac-cam.overlay  overlay  "$ROOT/run/mac-cam-overlay" cam "$ROOT/run/viewers.json" "$OPACITY" "$VOLUME"
 rm -f "$ROOT/run/mediamtx.yml"
 
 CAM_PATH="$(setting CAM_PATH cam)"
